@@ -1,12 +1,13 @@
 #!/bin/sh
 # Claude Code runner — single-source-of-truth adapter between the Cursor
-# `claude-code` subagent and the locally installed `claude` CLI.
+# `claude-code` transport subagent and the locally installed `claude` CLI.
 #
 # Subcommands:
 #   preflight                                run `claude auth status --json`; emit envelope. Free.
 #   probe                                    preflight + 1-token round-trip on the target model. Cheap.
-#   run <prompt_file> [budget] [model] [effort] [perm]
-#                                            execute the real task; capture files modified via git diff.
+#   run <prompt_file> [budget] [model] [effort] [perm] [role]
+#                                            execute the real task; optional role loads agents/<role>.md
+#                                            as --system-prompt-file; capture files modified via git diff.
 #
 # Output contract: exactly one line of JSON on stdout. All diagnostics go to stderr.
 # Exit code: 0 = envelope emitted (success OR known failure); 2 = internal error (no envelope).
@@ -21,6 +22,12 @@
 #   CLAUDE_CODE_RUNNER_ADD_DIRS colon-separated absolute paths granted to claude as --add-dir
 #                               (default: auto-detect from a sibling *.code-workspace file's
 #                               `folders` array, falling back to cwd-only).
+#   CLAUDE_CODE_RUNNER_ROLE     agent role id (loads agents/<role>.md body as system prompt)
+#   CLAUDE_CODE_RUNNER_SYSTEM_PROMPT_FILE
+#                               absolute path to a pre-stripped system prompt (skips role resolve)
+#   CLAUDE_CODE_RUNNER_SESSION_ID
+#                               Claude session id for persistence / resume
+#   CLAUDE_CODE_RUNNER_RESUME   1/true to pass --resume <session_id> (requires SESSION_ID)
 
 set -eu
 
@@ -97,6 +104,9 @@ elapsed_ms = _get_int("ENV_ELAPSED_MS", 0)
 cli_version = _get_str("ENV_CLI_VERSION", "") or None
 exit_code = _get_int("ENV_EXIT_CODE", 0)
 stderr_tail = os.environ.get("ENV_STDERR_TAIL", "") or None
+role = _get_str("ENV_ROLE", "") or None
+session_id = _get_str("ENV_SESSION_ID", "") or None
+checkpoint_present = os.environ.get("ENV_CHECKPOINT_PRESENT", "false").lower() == "true"
 
 envelope = {
     "available": available,
@@ -109,6 +119,9 @@ envelope = {
     "cli_version": cli_version,
     "exit_code": exit_code,
     "stderr_tail": stderr_tail,
+    "role": role,
+    "session_id": session_id,
+    "checkpoint_present": checkpoint_present,
 }
 
 sys.stdout.write(json.dumps(envelope, separators=(",", ":")) + "\n")
@@ -372,6 +385,71 @@ for s in seen:
 PYEOF
 }
 
+# Resolve agents/<role>.md — prefer ~/.cursor/agents, then canonical shared path.
+# Echoes absolute path on stdout; returns 1 when missing / invalid role id.
+_resolve_role_file() {
+    _role="$1"
+    case "$_role" in
+        ""|*/*|*\\*|*.*|claude-code)
+            return 1
+            ;;
+    esac
+    _home_agents="${HOME}/.cursor/agents/${_role}.md"
+    _shared_agents="/Users/Shared/cursor-config/agents/${_role}.md"
+    if [ -f "$_home_agents" ]; then
+        printf '%s' "$_home_agents"
+        return 0
+    fi
+    if [ -f "$_shared_agents" ]; then
+        printf '%s' "$_shared_agents"
+        return 0
+    fi
+    return 1
+}
+
+# Strip YAML frontmatter from an agent markdown file; write body to $2.
+_strip_frontmatter_to() {
+    _src="$1"
+    _dst="$2"
+    /usr/bin/env python3 - "$_src" "$_dst" <<'PYEOF'
+import sys
+from pathlib import Path
+src, dst = Path(sys.argv[1]), Path(sys.argv[2])
+text = src.read_text(encoding="utf-8")
+body = text
+if text.startswith("---"):
+    end = text.find("\n---", 3)
+    if end != -1:
+        rest = text[end + 4:]
+        if rest.startswith("\n"):
+            rest = rest[1:]
+        body = rest
+dst.write_text(body, encoding="utf-8")
+PYEOF
+}
+
+# True when blob contains a cursor-checkpoint fence.
+_checkpoint_present() {
+    _blob="$1"
+    printf '%s' "$_blob" | /usr/bin/env python3 -c 'import sys; t=sys.stdin.read(); sys.exit(0 if "```cursor-checkpoint" in t else 1)'
+}
+
+# Extract session_id from Claude JSON result; empty if absent.
+_extract_session_id() {
+    _blob="$1"
+    printf '%s' "$_blob" | /usr/bin/env python3 -c 'import json,sys
+raw=sys.stdin.read().strip()
+if not raw:
+    sys.exit(0)
+try:
+    d=json.loads(raw)
+except Exception:
+    sys.exit(0)
+if isinstance(d, dict) and d.get("session_id"):
+    print(d["session_id"])
+'
+}
+
 # Snapshot tracked + untracked files under the given dir. Used so we can
 # diff before / after a `run` and compute `files_modified` even when the
 # user is not on a clean git working tree to start with.
@@ -428,8 +506,12 @@ _sub_preflight() {
     ENV_CLI_VERSION="$(_cli_version)"
     ENV_EXIT_CODE="0"
     ENV_STDERR_TAIL=""
+    ENV_ROLE=""
+    ENV_SESSION_ID=""
+    ENV_CHECKPOINT_PRESENT="false"
     export ENV_AVAILABLE ENV_REASON ENV_AUTH_JSON ENV_RESULT ENV_RESULT_FORMAT \
-        ENV_FILES_MODIFIED_JSON ENV_ELAPSED_MS ENV_CLI_VERSION ENV_EXIT_CODE ENV_STDERR_TAIL
+        ENV_FILES_MODIFIED_JSON ENV_ELAPSED_MS ENV_CLI_VERSION ENV_EXIT_CODE ENV_STDERR_TAIL \
+        ENV_ROLE ENV_SESSION_ID ENV_CHECKPOINT_PRESENT
 
     _start_ms=$(date +%s)
     _do_preflight || true
@@ -452,8 +534,12 @@ _sub_probe() {
     ENV_CLI_VERSION="$(_cli_version)"
     ENV_EXIT_CODE="0"
     ENV_STDERR_TAIL=""
+    ENV_ROLE=""
+    ENV_SESSION_ID=""
+    ENV_CHECKPOINT_PRESENT="false"
     export ENV_AVAILABLE ENV_REASON ENV_AUTH_JSON ENV_RESULT ENV_RESULT_FORMAT \
-        ENV_FILES_MODIFIED_JSON ENV_ELAPSED_MS ENV_CLI_VERSION ENV_EXIT_CODE ENV_STDERR_TAIL
+        ENV_FILES_MODIFIED_JSON ENV_ELAPSED_MS ENV_CLI_VERSION ENV_EXIT_CODE ENV_STDERR_TAIL \
+        ENV_ROLE ENV_SESSION_ID ENV_CHECKPOINT_PRESENT
 
     _start_ms=$(date +%s)
 
@@ -556,7 +642,14 @@ _sub_run() {
     _model_arg="${3:-${CLAUDE_CODE_RUNNER_MODEL:-}}"
     _effort="${4:-${CLAUDE_CODE_RUNNER_EFFORT:-$DEFAULT_EFFORT}}"
     _perm="${5:-${CLAUDE_CODE_RUNNER_PERM:-$DEFAULT_PERM}}"
+    _role_arg="${6:-${CLAUDE_CODE_RUNNER_ROLE:-}}"
     _timeout="${CLAUDE_CODE_RUNNER_TIMEOUT:-$DEFAULT_TIMEOUT}"
+    _session_id="${CLAUDE_CODE_RUNNER_SESSION_ID:-}"
+    _resume_raw="${CLAUDE_CODE_RUNNER_RESUME:-0}"
+    _resume=0
+    case "$_resume_raw" in
+        1|true|TRUE|yes|YES) _resume=1 ;;
+    esac
 
     _model="$_model_arg"
     if [ -z "$_model" ] || [ "$_model" = "auto" ]; then
@@ -579,8 +672,12 @@ _sub_run() {
     ENV_CLI_VERSION="$(_cli_version)"
     ENV_EXIT_CODE="0"
     ENV_STDERR_TAIL=""
+    ENV_ROLE="$_role_arg"
+    ENV_SESSION_ID="$_session_id"
+    ENV_CHECKPOINT_PRESENT="false"
     export ENV_AVAILABLE ENV_REASON ENV_AUTH_JSON ENV_RESULT ENV_RESULT_FORMAT \
-        ENV_FILES_MODIFIED_JSON ENV_ELAPSED_MS ENV_CLI_VERSION ENV_EXIT_CODE ENV_STDERR_TAIL
+        ENV_FILES_MODIFIED_JSON ENV_ELAPSED_MS ENV_CLI_VERSION ENV_EXIT_CODE ENV_STDERR_TAIL \
+        ENV_ROLE ENV_SESSION_ID ENV_CHECKPOINT_PRESENT
 
     _start_ms=$(date +%s)
 
@@ -598,6 +695,36 @@ _sub_run() {
     _err="$_tmpdir/err"
     _before="$_tmpdir/git_before"
     _after="$_tmpdir/git_after"
+    _sys_prompt=""
+
+    if [ -n "${CLAUDE_CODE_RUNNER_SYSTEM_PROMPT_FILE:-}" ]; then
+        if [ ! -f "$CLAUDE_CODE_RUNNER_SYSTEM_PROMPT_FILE" ]; then
+            ENV_AVAILABLE="false"
+            ENV_REASON="role_not_found"
+            ENV_STDERR_TAIL="system prompt file missing: $CLAUDE_CODE_RUNNER_SYSTEM_PROMPT_FILE"
+            _end_ms=$(date +%s)
+            ENV_ELAPSED_MS=$(( (_end_ms - _start_ms) * 1000 ))
+            export ENV_AVAILABLE ENV_REASON ENV_STDERR_TAIL ENV_ELAPSED_MS
+            _emit_envelope
+            return 0
+        fi
+        _sys_prompt="$CLAUDE_CODE_RUNNER_SYSTEM_PROMPT_FILE"
+    elif [ -n "$_role_arg" ]; then
+        _role_file=$(_resolve_role_file "$_role_arg") || {
+            ENV_AVAILABLE="false"
+            ENV_REASON="role_not_found"
+            ENV_STDERR_TAIL="role file not found for role: $_role_arg"
+            _end_ms=$(date +%s)
+            ENV_ELAPSED_MS=$(( (_end_ms - _start_ms) * 1000 ))
+            export ENV_AVAILABLE ENV_REASON ENV_STDERR_TAIL ENV_ELAPSED_MS
+            _emit_envelope
+            return 0
+        }
+        _sys_prompt="$_tmpdir/role_system_prompt.md"
+        _strip_frontmatter_to "$_role_file" "$_sys_prompt"
+        ENV_ROLE="$_role_arg"
+        export ENV_ROLE
+    fi
 
     _git_state_snapshot "$_work_dir" >"$_before" 2>/dev/null || true
 
@@ -617,6 +744,18 @@ _sub_run() {
         set -- --add-dir "$_work_dir"
     fi
 
+    if [ -n "$_sys_prompt" ]; then
+        set -- --system-prompt-file "$_sys_prompt" "$@"
+    fi
+
+    if [ "$_resume" -eq 1 ] && [ -n "$_session_id" ]; then
+        set -- --resume "$_session_id" "$@"
+    elif [ -n "$_session_id" ]; then
+        set -- --session-id "$_session_id" "$@"
+    else
+        set -- --no-session-persistence "$@"
+    fi
+
     set +e
     cd "$_work_dir" || { _log "run: cd to '$_work_dir' failed"; return 2; }
     if [ -n "$_model" ]; then
@@ -624,7 +763,6 @@ _sub_run() {
             claude -p "$_prompt_body" \
             --output-format json \
             --max-budget-usd "$_budget" \
-            --no-session-persistence \
             --model "$_model" \
             --effort "$_effort" \
             --permission-mode "$_perm" \
@@ -634,7 +772,6 @@ _sub_run() {
             claude -p "$_prompt_body" \
             --output-format json \
             --max-budget-usd "$_budget" \
-            --no-session-persistence \
             --effort "$_effort" \
             --permission-mode "$_perm" \
             "$@"
@@ -653,6 +790,19 @@ _sub_run() {
 
     _err_blob=$(tail -c 2048 "$_err" 2>/dev/null || printf '')
     _out_blob=$(cat "$_out" 2>/dev/null || printf '')
+
+    _extracted=$(_extract_session_id "$_out_blob")
+    if [ -n "$_extracted" ]; then
+        ENV_SESSION_ID="$_extracted"
+        export ENV_SESSION_ID
+    fi
+
+    if _checkpoint_present "$_out_blob"; then
+        ENV_CHECKPOINT_PRESENT="true"
+    else
+        ENV_CHECKPOINT_PRESENT="false"
+    fi
+    export ENV_CHECKPOINT_PRESENT
 
     if [ "$_rc" -eq 124 ]; then
         ENV_AVAILABLE="false"
@@ -714,12 +864,12 @@ case "$_cmd" in
         _sub_run "$@"
         ;;
     ""|-h|--help|help)
-        _log "usage: $0 {preflight|probe|run <prompt_file> [budget] [model] [effort] [perm]}"
+        _log "usage: $0 {preflight|probe|run <prompt_file> [budget] [model] [effort] [perm] [role]}"
         exit 2
         ;;
     *)
         _log "unknown subcommand: '$_cmd'"
-        _log "usage: $0 {preflight|probe|run <prompt_file> [budget] [model] [effort] [perm]}"
+        _log "usage: $0 {preflight|probe|run <prompt_file> [budget] [model] [effort] [perm] [role]}"
         exit 2
         ;;
 esac

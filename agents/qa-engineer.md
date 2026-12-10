@@ -241,7 +241,7 @@ This subagent is registered at `~/.cursor/agents/qa-engineer.md` under the Curso
 
 The full subagent ladder this agent sits in:
 
-`product-manager` (PRD) → `principal-engineer` (architecture + ADRs) → `staff-engineer` (LLD plan) → `software-engineer` / `claude-code` (raw `code-diff`) → `code-optimizer` (refined `code-diff`) → `code-reviewer` (`review-report`; fix loop until `approved`) → `dev-ops` (deploy artefacts) → **`qa-engineer` (test plan + executed verification + routed defect log)**.
+`product-manager` (PRD) → `principal-engineer` (architecture + ADRs) → `staff-engineer` (LLD plan) → `software-engineer` (any backend) (raw `code-diff`) → `code-optimizer` (refined `code-diff`) → `code-reviewer` (`review-report`; fix loop until `approved`) → `dev-ops` (deploy artefacts) → **`qa-engineer` (test plan + executed verification + routed defect log)**.
 
 This agent produces **the test plan and the executed QA report**. It does not write feature code, unit tests, plans, architecture, or deploy artefacts — it verifies them and routes every defect back to the producer that owns the fix.
 

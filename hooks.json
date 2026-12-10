@@ -7,6 +7,27 @@
         "failClosed": false,
         "timeout": 5
       }
+    ],
+    "postToolUse": [
+      {
+        "command": "./hooks/cost_guard.py postToolUse",
+        "failClosed": false,
+        "timeout": 5
+      }
+    ],
+    "beforeSubmitPrompt": [
+      {
+        "command": "./hooks/cost_guard.py beforeSubmitPrompt",
+        "failClosed": false,
+        "timeout": 5
+      }
+    ],
+    "subagentStart": [
+      {
+        "command": "./hooks/cost_guard.py subagentStart",
+        "failClosed": false,
+        "timeout": 5
+      }
     ]
   }
 }

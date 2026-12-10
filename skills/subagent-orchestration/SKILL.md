@@ -1,6 +1,6 @@
 ---
 name: subagent-orchestration
-description: Use whenever you receive a non-trivial coding, design, deployment, audit, or review task. Discovers the registered subagent roster, classifies each agent by its declared `produces` and `consumes` artefact types, builds a per-task dependency graph from the user's terminal artefact backwards, dispatches subagents respecting that graph (sequential where edges exist, parallel where they don't), and enforces the human-in-the-loop relay contract — when any subagent returns a fenced `cursor-checkpoint` YAML block, the parent MUST relay the question to the user via `AskQuestion` verbatim and then resume the subagent with the user's answer. Roster-agnostic and dataflow-driven; no fixed workflow templates, no hard-coded subagent names. Also owns the per-todo model-routing procedure (§12): every dispatch gets an explicitly routed model — quality floor first from dated independent evidence, then lowest expected token cost — never a permanent per-agent model pin, never provider bias.
+description: Use whenever you receive a non-trivial coding, design, deployment, audit, or review task. Discovers the registered subagent roster, classifies each agent by its declared `produces` and `consumes` artefact types, builds a per-task dependency graph from the user's terminal artefact backwards, dispatches subagents respecting that graph (sequential where edges exist, parallel where they don't), and enforces the human-in-the-loop relay contract — when any subagent returns a fenced `cursor-checkpoint` YAML block, the parent MUST relay the question to the user via `AskQuestion` verbatim and then resume the subagent with the user's answer. Roster-agnostic and dataflow-driven; no fixed workflow templates, no hard-coded subagent names. Model routing lives in `model-routing.md` (§12, including cost lanes in §12.10) and document persistence in `artefact-lifecycle.md` (§11). Load those siblings only when routing a model or authoring a document. Every dispatch gets an explicitly routed model — quality floor first from dated independent evidence, then lowest expected token cost — never a permanent per-agent model pin, never provider bias.
 ---
 
 # Subagent Orchestration
@@ -22,6 +22,8 @@ Trigger on any of:
 - The user explicitly invokes a subagent by name (e.g. `@staff-engineer`, `/dev-ops`) — even then, run the procedure to confirm the chosen agent fits the task and to discover any companion agents the work needs.
 
 Skip when the task is trivially in scope of the parent agent and has no design, planning, or multi-step delivery component (typo, doc tweak, single-token rename, single-line config change). The parent handles those directly.
+
+Load `model-routing.md` only when choosing or justifying a model. Load `artefact-lifecycle.md` only when a document artefact is being authored. A read-only look-up needs neither file. Session length and model tier follow `~/.cursor/rules/cost-discipline.mdc`.
 
 ## §1 Marker contract — the `cursor-checkpoint` block
 
@@ -86,6 +88,7 @@ The first step of every non-trivial delegation. Builds the capability index from
 3. **Build the capability index.** A bidirectional map:
    - artefact-type → {agents that produce it}
    - agent → {artefact-types it consumes}
+   - Skip agents with empty `produces` (e.g. transport `claude-code`) — they are not graph producers; they are dispatch vehicles under §4.5.
 4. **Cache the index for this delegation only.** The next user task triggers a fresh discovery pass — the roster may have changed.
 
 ## §2.5 External-context MCP discovery
@@ -94,7 +97,7 @@ The parent agent's first pass on every non-trivial task also runs the external-c
 
 - **Both rosters are runtime inputs.** Just as §2 forbids hard-coded subagent names, §2.5 forbids hard-coded MCP server names. The parent matches the task's information needs to capability classes inferred from each MCP tool's `description` field at runtime, never from a closed list of servers.
 - **MCP-fetchable context is the third "already-provided" input** alongside (a) attached files and (b) repo source. The parent considers it during §4 step 3 — see the updated bullet list in §3 below. A `prd` may be partially satisfied by an existing ticket / document; an `architecture-doc` by a Confluence-style ADR; a `bug-diagnosis` by an existing observability dashboard. When the artefact is **fully** satisfied by an MCP read, the corresponding subagent is skipped exactly the same way as if the user had attached the file.
-- **Discovery is hierarchical, not pipelined.** The parent does its MCP discovery for parent-level orchestration questions (what's already-provided, which subagents to dispatch). Each dispatched subagent **also** runs the same skill, scoped to its own information needs. The parent does not pre-fetch and pipe; subagents fetch what they need themselves. The one exception is `claude-code` (see its agent file §2.3), which must pre-fetch and bake findings into the prose brief because Claude Code itself does not see Cursor MCPs.
+- **Discovery is hierarchical, not pipelined.** The parent does its MCP discovery for parent-level orchestration questions (what's already-provided, which subagents to dispatch). Each dispatched subagent **also** runs the same skill, scoped to its own information needs. The parent does not pre-fetch and pipe; subagents fetch what they need themselves. The one exception is any node with `backend: claude` (§4.5): the parent or thin `claude-code` transport must pre-fetch and bake findings into the offload brief ([claude-offload-brief.md](claude-offload-brief.md)) because Claude Code itself does not see Cursor MCPs.
 - **No new artefact types.** MCP-fetched data flows into the existing artefact vocabulary in §3 (a fetched ticket becomes part of the `prd`'s sources; a fetched dashboard becomes part of the `architecture-doc`'s drivers); it is not its own artefact type.
 - **Write-class MCP calls go through the relay.** Creating a ticket, posting a comment, modifying a design, mutating a dashboard, deploying — every write requires `AskQuestion` (parent) or a fresh `cursor-checkpoint` (subagent) per `~/.cursor/rules/ask-dont-assume.mdc`. The marker contract in §1 covers this trivially; the parent treats write-class MCP requests from subagents exactly like any other checkpoint.
 
@@ -108,12 +111,12 @@ The shared type system that `produces`/`consumes` declarations align against. Th
 | `prd` | Product requirements doc with FR / NFR IDs, acceptance criteria, edge cases | `product-manager` | `principal-engineer`, `staff-engineer` |
 | `architecture-doc` | System architecture + ADRs + atomicity / failure model | `principal-engineer` | `staff-engineer` |
 | `lld-plan` | Module decomposition + schema + sequenced waves (no code) | `staff-engineer` | `software-engineer`, `code-optimizer`, `code-reviewer`, `dev-ops` |
-| `code-diff` | Production code + tests. Implementers (`software-engineer`, `claude-code`) produce a raw diff; `code-optimizer` refines it in place; `code-reviewer` must approve it. Downstream consumers always receive the optimizer's terminal, review-approved `code-diff`, never the implementer's raw output. | `software-engineer` / `claude-code` → `code-optimizer` (mandatory refinement gate) | `code-reviewer` (mandatory review gate), then `qa-engineer`, `dev-ops` |
+| `code-diff` | Production code + tests. The implementer role (`software-engineer`) produces a raw diff — via native Cursor `Task` or via Claude offload (`backend: claude`, transport `claude-code`); `code-optimizer` refines it in place; `code-reviewer` must approve it. Downstream consumers always receive the optimizer's terminal, review-approved `code-diff`, never the implementer's raw output. `claude-code` is transport only and does **not** declare this artefact. | `software-engineer` → `code-optimizer` (mandatory refinement gate) | `code-reviewer` (mandatory review gate), then `qa-engineer`, `dev-ops` |
 | `deploy-artefact` | Dockerfile / workflow / IaC / package-manager scripts | `dev-ops` | (terminal — consumed by humans / CI) |
-| `review-report` | Audit findings. For code review: plan-fidelity matrix + routed findings log + verdict (`approved` / `changes-requested`). Other audits (security, performance, accessibility) use the same type. | `code-reviewer` (plan-fidelity + quality review of a `code-diff`); `claude-code` (on request) | feeds back to `software-engineer` / `claude-code` / `code-optimizer` / `staff-engineer` / `principal-engineer` (routed fix loop); terminal for humans |
+| `review-report` | Audit findings. For code review: plan-fidelity matrix + routed findings log + verdict (`approved` / `changes-requested`). Other audits (security, performance, accessibility) use the same type. | `code-reviewer` (plan-fidelity + quality review of a `code-diff`) | feeds back to `software-engineer` / `code-optimizer` / `staff-engineer` / `principal-engineer` (routed fix loop; fixers may run on `backend: claude`); terminal for humans |
 | `bug-diagnosis` | Root-cause analysis with reproduction + fix sketch | parent itself, or a future debugger agent | `software-engineer`, `staff-engineer` |
 | `test-plan` | Layered, requirement-traceable test strategy (levels, gates, tooling, environments) incl. test-data (golden + prod-like), manual-vs-automated split, and test-infrastructure / environment setup | `qa-engineer` | `qa-engineer` (self, execution phase), humans |
-| `qa-report` | Test execution results + structured defect / bug log (each defect routed to a responsible subagent) + ship verdict mapped to AC IDs | `qa-engineer` | feeds back to `software-engineer` / `claude-code` / `code-optimizer` (polish regressions) / `staff-engineer` / `dev-ops` (routed fix loop); terminal for humans |
+| `qa-report` | Test execution results + structured defect / bug log (each defect routed to a responsible subagent) + ship verdict mapped to AC IDs | `qa-engineer` | feeds back to `software-engineer` / `code-optimizer` (polish regressions) / `staff-engineer` / `dev-ops` (routed fix loop; fixers may run on `backend: claude`); terminal for humans |
 | `ux-research` | UX research findings: problem framing, personas, JTBD alignment, competitive / heuristic analysis, user flows, information architecture, accessibility requirements | `ux-designer` | `ux-designer` (self, design phase), `staff-engineer`, humans |
 | `ux-design-spec` | UI/UX design spec: design system / tokens, component + screen specs, responsive + accessibility annotations, and references to the design files (e.g. Figma frames) created via MCP | `ux-designer` | `staff-engineer` / `software-engineer` (frontend), humans |
 | `research-brief` | AI research brief: SOTA survey with dated citations + critically-appraised benchmarks + a compared-alternatives recommendation matrix with epistemic-status labels | `ai-researcher` | `ai-engineer` / `principal-engineer` / `staff-engineer` (conditional, when the task has an AI/ML surface), humans |
@@ -180,21 +183,21 @@ Step-by-step:
    - If multiple agents declare the same `produces` for an artefact the graph needs → tiebreak by description match against the task; if still ambiguous, ask the user which one.
 6. **Topologically sort the graph and identify the critical path.** Sources (no incoming edges) first; terminals last. The critical path is the longest dependency chain from a satisfied leaf to the terminal artefact — it sets the floor on total elapsed time. Every node **off** the critical path must be scheduled at its earliest ready time so it never adds to the total; only critical-path nodes are allowed to be the thing everything else waits on.
 7. **Dispatch loop — as-soon-as-ready, never lockstep.** Repeat until the terminal artefact is produced:
-   - Collect every node whose dependencies are all satisfied and dispatch **all** of them now — multiple ready nodes get concurrent `Task` calls in a single message; a single ready node gets one call. Each dispatch carries an explicitly routed model chosen per the §12 model-routing procedure (quality floor first, then lowest expected token cost).
+   - Collect every node whose dependencies are all satisfied. For each ready node assign `backend: claude | cursor` per §4.5 (session probe cache). Dispatch **all** ready nodes now — multiple ready nodes get concurrent `Task` calls in a single message; a single ready node gets one call. `backend: claude` uses transport `claude-code` with `role=<node>` (relay / offload Q1 model); `backend: cursor` uses `Task(subagent_type=<role>)` with normal §12 routing.
    - **Re-compute the ready set after every single completion**, not after a batch. The moment any node completes and its artefact is marked satisfied, any newly-ready node is dispatched immediately — even while other nodes from the previous dispatch are still running. Never hold a ready node back until a whole "wave" closes when only one edge actually gated it.
    - While dispatched nodes run, the parent does its own independent work (remaining discovery, temp-dir setup, repo survey, plan bookkeeping) or ends the turn and reacts to completion notifications — it never vacuously polls a running subagent (`~/.cursor/rules/execution-time-discipline.mdc`).
    - On each completion, mark the produced artefacts satisfied. If a return carries a `cursor-checkpoint` block → trigger the §6 Relay protocol for that node; siblings already in flight keep running, and newly-ready nodes that do not depend on the paused node keep dispatching.
 8. **Plan revision during execution.** If a subagent's output reveals the graph is wrong (architecture turns out unsuitable; PRD is missing a requirement; the plan needs a redesign) → revise the graph: add nodes upstream, mark affected downstream artefacts unsatisfied, re-execute the affected subtree. Tell the user via `AskQuestion` before doing this when the revision changes the user-visible scope.
-   - **Routed-fix loop from a `qa-report`.** When `qa-engineer` returns a `qa-report` whose defect log carries `route` fields, each open defect names the producer + artefact responsible for the fix (e.g. `software-engineer` → `code-diff`, `staff-engineer` → `lld-plan`, `dev-ops` → `deploy-artefact`, `code-optimizer` → `code-diff` for polish regressions). The parent (re)dispatches that producer for the routed defect. After a `software-engineer` / `claude-code` fix lands, the parent **re-dispatches `code-optimizer`** on the new `code-diff`, then **resumes `code-reviewer`** for a re-review until `approved`, before resuming the **same** `qa-engineer` (via `resume`) to re-verify. A polish-regression route (`code-optimizer` → `code-diff`) does not need a second implementer pass — optimizer, reviewer, then back to QA. This is a parent-managed revision loop driven by the defect's `route` field — not a producer/consumer cycle in the graph (so it does not trip the cyclic-graph rejection in step 5). The loop continues until the verdict's blocking defects are `fixed-verified` or the user accepts the open defects.
+   - **Routed-fix loop from a `qa-report`.** When `qa-engineer` returns a `qa-report` whose defect log carries `route` fields, each open defect names the producer + artefact responsible for the fix (e.g. `software-engineer` → `code-diff`, `staff-engineer` → `lld-plan`, `dev-ops` → `deploy-artefact`, `code-optimizer` → `code-diff` for polish regressions). The parent (re)dispatches that producer for the routed defect. After a `software-engineer` fix lands (native Cursor or `backend: claude`), the parent **re-dispatches `code-optimizer`** on the new `code-diff`, then **resumes `code-reviewer`** for a re-review until `approved`, before resuming the **same** `qa-engineer` (via `resume`) to re-verify. A polish-regression route (`code-optimizer` → `code-diff`) does not need a second implementer pass — optimizer, reviewer, then back to QA. This is a parent-managed revision loop driven by the defect's `route` field — not a producer/consumer cycle in the graph (so it does not trip the cyclic-graph rejection in step 5). The loop continues until the verdict's blocking defects are `fixed-verified` or the user accepts the open defects.
    - **Routed-fix loop from a `review-report`.** Same mechanics, driven by the review-report's handoff packets — see §Mandatory review gate below.
 
 ### Mandatory optimization gate
 
-When the dependency graph includes a `code-diff` produced by `software-engineer` or `claude-code`, the parent **must** insert a `code-optimizer` node between the implementer and every downstream consumer of that `code-diff` (`qa-engineer`, `dev-ops`, or terminal delivery to the user).
+When the dependency graph includes a `code-diff` produced by `software-engineer` (whether that role ran on `backend: cursor` or `backend: claude`), the parent **must** insert a `code-optimizer` node between the implementer and every downstream consumer of that `code-diff` (`qa-engineer`, `dev-ops`, or terminal delivery to the user).
 
 This is a **refinement edge**, not a producer/consumer cycle. Both the implementer and `code-optimizer` declare `produces: code-diff`; `code-optimizer` also `consumes: code-diff`. Do **not** treat that as a cyclic graph (step 5) and do **not** pick `code-optimizer` as the sole backward-walk producer of `code-diff` (that would recurse forever). Walk rule:
 
-1. For a fresh implementation, the backward-walk producer of the raw `code-diff` is the implementer (`software-engineer` or `claude-code`, tie-broken by description / user hint).
+1. For a fresh implementation, the backward-walk producer of the raw `code-diff` is the implementer role `software-engineer` (never the transport `claude-code`).
 2. The parent then inserts `code-optimizer` as a sequential refinement node that consumes the implementer's raw `code-diff` (plus the `lld-plan`) and produces the terminal / downstream `code-diff`.
 3. Downstream consumers (`qa-engineer`, `dev-ops`, the user) wait on the optimizer's terminal output, not the implementer's — and only after `code-reviewer` approves it (§Mandatory review gate).
 
@@ -203,7 +206,7 @@ Skip the optimizer only when:
 - The parent handled the change directly (§4 step 1 trivial branch), OR
 - `code-diff` is already satisfied by existing repo source (audit / verify-only tasks — no fresh implementer output).
 
-**Fix-and-re-optimize loop.** When a `qa-report` routes a defect to `software-engineer` or `claude-code`, after that implementer's fix lands the parent re-dispatches `code-optimizer` on the new `code-diff`, then resumes `code-reviewer` for re-review, before resuming `qa-engineer` re-verification. A defect routed directly to `code-optimizer` (polish / footprint / formatting regression) skips the implementer and goes straight to the optimizer, then the reviewer, then back to QA.
+**Fix-and-re-optimize loop.** When a `qa-report` routes a defect to `software-engineer`, after that implementer's fix lands (any backend) the parent re-dispatches `code-optimizer` on the new `code-diff`, then resumes `code-reviewer` for re-review, before resuming `qa-engineer` re-verification. A defect routed directly to `code-optimizer` (polish / footprint / formatting regression) skips the implementer and goes straight to the optimizer, then the reviewer, then back to QA.
 
 **Model routing.** Treat the optimizer todo as the Review / security / QA family at quality floor **Q2**, escalating to Q3 when a consolidation touches more than 10 files or a security-sensitive path.
 
@@ -215,7 +218,7 @@ Whenever the optimization gate runs, the parent **must** insert a `code-reviewer
 
 1. Read the report's handoff packets. Dispatch fixers in dependency order, each with the report path and its own finding IDs:
    1. `staff-engineer` → `lld-plan` (and `principal-engineer` → `architecture-doc`) for plan-defect findings. Plan revisions that change user-visible scope go to the user first (§4 step 8). The implementer then realises the revised plan.
-   2. The implementer (`software-engineer` / `claude-code` — whichever produced the diff) for behaviour findings.
+   2. The implementer role `software-engineer` (same backend that produced the diff, when still available) for behaviour findings.
    3. `code-optimizer` for its routed findings, plus the mandatory optimization pass over any fresh implementer output — one optimizer pass covers both.
 2. Each fixer verifies every finding before acting, fixes it or disputes it with evidence, and appends its dispositions to the report's Fixer dispositions section. Fixers never apply a finding blindly and never skip one silently.
 3. Resume the **same** `code-reviewer` (via `resume`) for a re-review. Repeat until `approved`.
@@ -224,13 +227,55 @@ A `changes-requested` return carries no `cursor-checkpoint` marker — the paren
 
 **Model routing.** Treat the reviewer todo as the Review / security / QA family at quality floor **Q2**, escalating to Q3 when the diff touches more than 10 files, crosses module boundaries, or touches a security-sensitive or money / data-integrity path.
 
+
+### §4.5 Backend selection — Cursor Task vs Claude offload
+
+**Role** and **backend** are orthogonal. The artefact graph still names roles via `produces` / `consumes`. After the ready set is computed (§4 step 7), assign each ready node a backend:
+
+| Backend | Meaning |
+| --- | --- |
+| `cursor` | Native `Task(subagent_type=<role>)` — tokens burn on Cursor |
+| `claude` | Offload via thin transport `claude-code` + runner with `role=<role>` — role prompt runs inside Claude Code; Cursor stays orchestrator |
+
+**Goal:** diversify spend and cut Cursor token use. Claude-first for eligible roles when the session probe says Claude is available.
+
+#### Session probe cache
+
+Once per orchestration run (not per node), run `claude-code.runner.sh probe` (or accept a parent-cached `probe_cached: true`). Re-probe only after a `rate_limit` failure or when the user asks. Cache `available` + `reason` for the run.
+
+#### Selection algorithm (per ready node)
+
+1. **Force `cursor`** when any of: user forbids Claude / names a Cursor-only path; node is `parent/direct`; role is `claude-code` (transport is never a graph producer); role is `ux-designer` by default (design-tool MCP create/edit loops); node needs live Cursor MCP mid-loop that cannot be pre-fetched into the offload brief; probe `available: false`.
+2. Else **Claude-first** for every other discovered role under `agents/*.md` (`product-manager`, `principal-engineer`, `staff-engineer`, `software-engineer`, `code-optimizer`, `code-reviewer`, `dev-ops`, `qa-engineer`, `ai-researcher`, `ai-engineer`, …).
+3. User override always wins (`backend: cursor` or `backend: claude` stated in the prompt).
+
+#### Dispatch
+
+- **`backend: claude`:** Assemble a brief per [claude-offload-brief.md](claude-offload-brief.md). Dispatch `Task(subagent_type=claude-code)` with `role=<node>` (or parent-direct runner invoke when the parent already holds the brief and wants to avoid a nested Task). Route that transport Task at the **relay / offload** Q1 floor (§12). **Do not** paste the role prompt body into Cursor context. On terminal success (`available: true`, no `cursor-checkpoint`), mark the **role's** `produces` satisfied. On a checkpoint fence, relay via §6 using the role id inside the marker; resume with the same `role` + `session_id` + `CLAUDE_CODE_RUNNER_RESUME=1`.
+- **`backend: cursor`:** Today's `Task(subagent_type=<role>)` with normal §12 routing for that role's task family.
+- **Never both** for the same node in parallel (double spend).
+
+#### Fallback
+
+On Claude envelope failure (`rate_limit`, `timeout`, `not_logged_in`, …): one narrowed re-dispatch per §7 stall policy, then `AskQuestion` with an option to **fall back to `Task(<role>)` on Cursor**. Do not invent answers; do not silently switch backends without the stall / AskQuestion path except when probe was already `available: false` before the first attempt (then choose `cursor` at selection time with no AskQuestion).
+
+#### Eligibility matrix (defaults)
+
+| Role | Default backend when probe OK | Stay on Cursor when |
+| --- | --- | --- |
+| `product-manager`, `principal-engineer`, `staff-engineer`, `ai-engineer`, `ai-researcher` | `claude` | Live doc MCP writes mid-loop without an approved checkpoint path |
+| `software-engineer`, `code-optimizer`, `code-reviewer`, `dev-ops` | `claude` | User forbids Claude edits; probe fail |
+| `qa-engineer` | `claude` (plan/report authoring) | Env only Cursor MCP can reach |
+| `ux-designer` | `cursor` | (Claude only on explicit user override) |
+| `claude-code` | N/A (transport) | Never a graph producer |
+
 ### Worked examples (illustrative outputs of the procedure, not templates)
 
 These show what the procedure produces for various task shapes. **Do not** memorise these and pattern-match. Always run the procedure.
 
 - **"Fix the typo in README"** → trivial branch. Parent edits, done.
-- **"Why is this query slow? Fix it."** → terminal: `code-diff`. Walk back: `code-diff` ← `bug-diagnosis` ← (user-provided runtime context). Parent runs the diagnosis itself or invokes a future debugger agent, then dispatches `software-engineer`, then `code-optimizer`, then `code-reviewer` (the `bug-diagnosis` fix sketch is its plan of record) before terminal delivery. Four-node graph (diagnosis → implementer → optimizer → reviewer); when diagnosis is parent-handled, three nodes after diagnosis.
-- **"Build a notifications service"** → terminal: `code-diff` + `deploy-artefact`. Walk back: each needs `lld-plan`; `lld-plan` needs `prd` + `architecture-doc`; `architecture-doc` needs `prd`; `prd` needs `business-prompt` (user-provided). Sequential chain `product-manager → principal-engineer → staff-engineer → software-engineer → code-optimizer → code-reviewer` then `dev-ops` (and any QA) consume the review-approved `code-diff`.
+- **"Why is this query slow? Fix it."** → terminal: `code-diff`. Walk back: `code-diff` ← `bug-diagnosis` ← (user-provided runtime context). Parent runs the diagnosis itself or invokes a future debugger agent, then dispatches `software-engineer` (prefer `backend: claude` when probe OK), then `code-optimizer`, then `code-reviewer` (the `bug-diagnosis` fix sketch is its plan of record) before terminal delivery. Four-node graph (diagnosis → implementer → optimizer → reviewer); when diagnosis is parent-handled, three nodes after diagnosis.
+- **"Build a notifications service"** → terminal: `code-diff` + `deploy-artefact`. Walk back: each needs `lld-plan`; `lld-plan` needs `prd` + `architecture-doc`; `architecture-doc` needs `prd`; `prd` needs `business-prompt` (user-provided). Sequential role chain `product-manager → principal-engineer → staff-engineer → software-engineer → code-optimizer → code-reviewer` then `dev-ops` (and any QA). Each eligible role gets `backend: claude` when the session probe is OK (§4.5); `claude-code` is transport only, not a graph node.
 - **"Audit security and audit performance of the auth module"** → terminal: two parallel `review-report` artefacts. Each needs `code-diff` (already in repo, satisfied). Two parallel reviewer agents fire simultaneously. Two-node parallel graph.
 - **"Review the payment changes against the plan"** → terminal: `review-report`. `code-diff` is satisfied by the repo and the plan by the user's path. Single-node graph: `code-reviewer`. If the user also asks for the findings to be fixed, the §Mandatory review gate loop runs from the report's handoff packets.
 - **"Here is a PRD; build the system"** → terminal: `code-diff` (+ `deploy-artefact` if runtime change). The user-attached PRD satisfies the `prd` leaf, so `product-manager` is skipped. Graph starts at `principal-engineer`; `code-optimizer` and `code-reviewer` sit after the implementer (`… → software-engineer → code-optimizer → code-reviewer`) before `dev-ops` / terminal delivery.
@@ -301,7 +346,7 @@ A subagent that returns a `kind: blocked` checkpoint (§1) is **not** a stall �
 
 ### Time-budget monitoring — the parent tracks every dispatch
 
-- **Every dispatch prompt carries a `time-budget:` line** — the node's size class with its tool-call and wall-clock bound per `~/.cursor/rules/execution-time-discipline.mdc` §Task-level time budget, plus the instruction to escalate with `kind: blocked` at the bound rather than continue silently.
+- **There is no tool-call cap.** A dispatch may carry a wall-clock `time-budget:` when the parent has one. Do not tell a subagent to stop because it has used a number of tool calls. Escalate with `kind: blocked` when a command or tool is actually stuck, per `~/.cursor/rules/execution-time-discipline.mdc`.
 - **Pre-flight the tools a node depends on before dispatching it.** If the node needs an MCP namespace, CLI, credential, or remote resource, the parent confirms it is usable (namespace status, one cheap probe) first. A node whose required tool is unviable is not dispatched to fail slowly — the gap goes to the user via `AskQuestion` with options (authenticate, provide the resource, proceed with a stated gap, drop the branch).
 - **Overrun is a stall.** A node still running past ~2x its `time-budget` with no return, or returning without its artefact and without a `cursor-checkpoint` block, is handled by the stall policy above — one narrowed re-dispatch, then the user. The parent never waits on it open-endedly and never polls it vacuously.
 - **Watch the returns for loop evidence.** A subagent output showing repeated identical attempts, the same error across retries, or no artefact progress across a resume is treated as a failed attempt under the stall policy, not as progress.
@@ -329,6 +374,8 @@ A concise checklist for adding a new subagent later. The orchestration layer nee
 - **"I'll run two `software-engineer` invocations in parallel because they're both implementations."** Only if their `consumes` sets do not overlap on a non-satisfied artefact. Two implementations of the same wave of the same plan are sequential by data dependency; two waves of independent modules are parallel.
 - **"I'll skip the marker check on terminal output."** Always scan. Some subagents emit a marker on what looks like terminal output if their HITL protocol is mid-cycle. The cost of scanning is zero; the cost of missing a relay is a wrong default that ships.
 - **"I'll skip code-optimizer because software-engineer already self-checks."** No — the optimizer is a mandatory gate after every implementer-produced `code-diff`. Implementer self-check and post-hoc optimization are complementary. Skip only on the trivial branch or when `code-diff` is already satisfied by repo source with no fresh implementer output.
+- **"I'll Task(software-engineer) and also Claude-offload the same role for safety."** No — pick one backend per node (§4.5). Parallel dual-backend is double spend; this skill does not run dual-implementer merge in this pass.
+- **"I'll paste staff-engineer.md into the Cursor relay context so Claude has it."** No — pass `role=` to the runner; pasting the role body into Cursor burns the tokens the offload exists to save.
 - **"The optimizer already enforced the standards, so I'll skip code-reviewer."** No — the optimizer refines shape without checking the code against the plan. `code-reviewer` is the only gate that proves plan fidelity and effectiveness. It runs whenever the optimizer runs.
 - **"The reviewer requested changes; I'll fix the findings myself."** No — dispatch the routed fixers from the handoff packets, then resume the same `code-reviewer`. The parent does not fix findings and does not mark them resolved.
 - **"Three review rounds is enough; I'll ship with findings open."** No — the loop runs until `approved`. Only the user can accept an open finding, through the reviewer's checkpoints.
@@ -357,9 +404,9 @@ When producing a plan for a non-trivial task, run the same discovery (§2 + §2.
 4. **Dispatch waves + width justification.** A list (bullets, not a table) of the topologically-sorted waves — stated explicitly as a *rendering* of the ready-order, not a dispatch barrier (execution is as-soon-as-ready per §4 step 7). For each wave: the ready node(s), the subagent per node, that subagent's `produces` / `consumes`, and whether the wave runs **parallel** or **sequential** with the one-line rationale (parallel when no `consumes` overlap on a non-satisfied artefact; sequential where an edge exists) — per §5. Then justify the width: for every **sequential** edge, name the artefact dependency that forces it; for every pair of nodes left sequential **without** an edge between them, justify why they cannot run in parallel. A straight-line graph where the edges do not force a line is an incomplete plan.
 5. **Checkpoint map.** Where each subagent's `cursor-checkpoint` relay is expected (which checkpoints that agent's HITL protocol defines), with the reminder that the parent relays each one verbatim via `AskQuestion` and resumes via `Task(resume=…)` — per §1 and §6.
 6. **MCP capability classes.** The external-context capability classes the work will touch (e.g. issue tracker, design source, observability metrics), named as **classes, never as server names**, per §2.5.
-7. **Per-todo executor annotation.** Each plan todo names its responsible executor — a subagent id discovered from `~/.cursor/agents/`, or `parent/direct` when the parent handles it without a subagent.
-8. **Per-dispatch time budget + stall policy.** Each dispatched node gets a time budget (its size class with tool-call and wall-clock bound, per `~/.cursor/rules/execution-time-discipline.mdc` §Task-level time budget) that is passed as the `time-budget:` line of its dispatch prompt (§7 Time-budget monitoring), the external tools it needs are listed for pre-flight, and the plan states the stall policy that governs every node: one re-dispatch with a narrowed prompt on failure, then the failure goes to the user (§7 stall policy); a `kind: blocked` checkpoint is relayed like any question (§1).
-9. **Per-todo routing card.** For every dispatched todo, the §12 routing annotation: task family + difficulty/risk, quality floor (Q1–Q4), live-candidate source (the roster is re-discovered at execution), requested model slug, evidence "as of" date, expected token-cost class, context/output bands, planned escalation candidate, validation gate, and resolution status. Plan-time slugs are a snapshot; the plan states that execution re-resolves against the then-current `Task` schema.
+7. **Per-todo executor + backend annotation.** Each plan todo names its responsible executor — a subagent id discovered from `~/.cursor/agents/`, or `parent/direct` when the parent handles it without a subagent — **and** its `backend: claude | cursor` per §4.5 (plus a one-line note that execution re-checks the session probe). Transport `claude-code` is never the executor id for a producing todo; it is only the offload vehicle when `backend: claude`.
+8. **Per-dispatch stall policy.** There is no tool-call cap. Each dispatched node lists the external tools it needs for pre-flight, and the plan states the stall policy that governs every node: one re-dispatch with a narrowed prompt on failure, then the failure goes to the user (§7 stall policy); a `kind: blocked` checkpoint is relayed like any question (§1). A wall-clock note is optional. Do not set a tool-call bound.
+9. **Per-todo routing card.** For every dispatched todo, the `model-routing.md` §12 routing annotation: task family + cost lane (§12.10), quality floor (Q1–Q4), live-candidate source (the roster is re-discovered at execution), requested model slug, evidence "as of" date, expected token-cost class, context/output bands, planned escalation candidate, validation gate, and resolution status. Plan-time slugs are a snapshot; the plan states that execution re-resolves against the then-current `Task` schema.
 
 ### Proportionality
 
@@ -371,150 +418,16 @@ The Orchestration workflow is the *planned* dispatch. Execution may revise it un
 
 ## §11 Artefact authoring & persistence lifecycle
 
-Document-producing subagents (`product-manager`, `principal-engineer`, `staff-engineer`, `ai-engineer`, `dev-ops` in its Phase-1 plan, `qa-engineer` for its test-plan and qa-report, `code-reviewer` for its review-report) used to emit their whole artefact as chat output and re-render the growing document at every checkpoint. That is the dominant cause of subagent resource-exhaustion (output/context-limit) during plan / document generation, and the source of long runtimes. This section is the canonical contract that replaces it. Code-producing / refining agents (`software-engineer`, `claude-code`, `code-optimizer`) already write to files and are out of scope here.
-
-### Authoring protocol (every document-producing subagent)
-
-0. **Decompose into a TodoWrite authoring list before writing any section.** The first action of any document-producing run is to build a `TodoWrite` list with **one todo per required section / segment** of the artefact's outline (for `staff-engineer` §6, one todo per module; for a wave-structured plan, one todo per wave-section). This list is the structural enforcement of incremental authoring — it makes "one section at a time" unavoidable instead of relying on the model's restraint. The agent then authors strictly one todo at a time: mark the todo `in_progress` → write **only that section** to the target file via an edit → mark it `completed` → move to the next. It does **not** write more than the current section, and never the whole document, in a single response/turn. This is what prevents the one-shot generation that causes resource-exhaustion / timeout.
-1. **Persist to a file; do not emit the document in chat.** The subagent writes its artefact to a target file via file-edit tools. The file is the single source of truth for the artefact's content.
-2. **Author incrementally, one todo at a time.** Build the document one section (or one wave) at a time with successive edits, driven by the §0 todo list. Never generate the entire document in a single response.
-3. **Never re-emit prior sections.** On each turn — including every checkpoint return and every resume — the chat output is only a short delta summary of what was just written, the file path, and (at a checkpoint) the `cursor-checkpoint` marker. The subagent never re-prints the accreting document in chat; on resume it edits the file in place, it does not reproduce earlier sections.
-4. **Bounded per-turn output.** Each turn writes one bounded segment (the current todo's section) and returns a short summary. This keeps both the subagent's output size and the parent's context small.
-
-### Completeness contract (no partial handoff)
-
-Incremental authoring is a *delivery* mechanism, not a content reduction. Completeness and detail are never traded away to save output.
-
-1. **Status marker.** The artefact file carries an explicit status header — `status: in-progress` while it is being authored, flipped to `status: complete` only when it is finished.
-2. **Definition of done.** A producer may declare its `produces` artefact done — and the parent may mark that artefact *satisfied* (see §6) — **only** when (a) **every authoring todo from §0 is `completed`** (every required section of the agent's standard outline is written in the file), and (b) the agent's own quality-bar / self-check has passed against the full file. Both conditions are necessary; a half-finished todo list can never be marked complete.
-3. **A checkpoint pause is not a completion.** A `cursor-checkpoint` return is a request for input mid-authoring; it never marks the artefact satisfied and never signals the artefact is ready to consume.
-4. **No consumption of incomplete artefacts.** A downstream subagent must never read an `in-progress` artefact and fill the gaps by inference — that is exactly how incomplete input becomes hallucinated output. If an artefact a consumer needs is missing required sections or is not marked `complete`, the consumer raises a single blocking question (per `~/.cursor/rules/ask-dont-assume.mdc` and its own missing-input rule) rather than guessing. The parent does not dispatch a consumer node until its upstream artefact is `complete`.
-
-### Proportional depth, bounded below by the quality bar
-
-Outline depth right-sizes to task scope — a small feature gets a shorter document than a new platform. But "proportional depth" governs *scope only*; it is never licence to drop a mandatory section, skip the traceability / checklist, or thin out required detail. The agent's mandatory outline and quality-bar floor hold regardless of task size.
-
-### Transient vs deliverable + the per-task temp working dir
-
-1. **The parent designates a per-task ephemeral working directory** in the system temp area, outside the repo (e.g. under `$TMPDIR/cursor-agent-work/<task-id>/`).
-2. **Intermediate artefacts** — those consumed only by downstream subagents and not requested by the user as an end-goal — are written into that temp working dir. They are the task's shared working / long-term memory across resumes and across subagents.
-3. **The terminal / deliverable artefact** — what the user actually asked to keep (e.g. "write the PRD", "produce the plan") — is written into the repo at the intended path, never into the temp dir.
-4. **The parent passes each subagent, at invocation, its target file path and a transient-vs-deliverable flag**, so the subagent writes to the right place without guessing.
-
-### Cleanup (only after successful completion)
-
-When the terminal artefact is produced and orchestration completes successfully, the parent **deletes the per-task temp working dir automatically, without a confirmation prompt**. This is a standing, pre-authorized policy, strictly scoped to that ephemeral temp working dir — it never deletes repo files and never deletes a deliverable. Cleanup fires only on successful completion: never mid-task, and never while any artefact is still `in-progress` or a consumer still needs to read it. This is the one carve-out to the destructive-delete clause of `~/.cursor/rules/ask-dont-assume.mdc`, and it is bounded by being temp-only and pre-authorized; any deletion outside the task's own temp working dir is still a checkpoint.
-
-### Cross-references
-
-- §4 already distinguishes the **terminal artefact** (deliverable) from **intermediate** producer outputs (transient) — that distinction drives the repo-vs-temp placement above.
-- §6: an artefact is marked *satisfied* only on a complete terminal return, never at a checkpoint pause.
-- §10: the plan-time Orchestration workflow marks each artefact node as deliverable or transient so the placement and cleanup are visible up front.
+Canonical contract: [artefact-lifecycle.md](artefact-lifecycle.md). Load it when a document-producing subagent authors or persists an artefact. Do not inline it here, and do not load it for a read-only look-up.
 
 ## §12 Model routing — quality floor first, then lowest expected token cost
 
-Every dispatched node gets a **routed model**, chosen per todo at dispatch time — never inherited from a permanent per-agent pin and never defaulted to the most expensive model "to be safe". The routing objective is fixed: **enforce a task-specific quality floor first, then minimize expected token cost among the qualified candidates.** Latency is a gate only when the user supplies a limit; it never silently overrides the cost objective. This section is the canonical owner of the routing procedure; `~/.cursor/rules/plan-orchestration.mdc` requires plans to apply it, and the evidence that feeds it lives in the sibling ledger at `model-evidence.md` (same directory as this skill).
-
-Two non-negotiables, mirroring the top of this skill:
-
-1. **Never hard-code a model roster.** The candidate set is the intersection of (a) the model IDs the live `Task` tool schema / current Cursor catalog accepts *right now* and (b) fresh evidence records in `model-evidence.md`. Any slug list written in a plan or in the ledger is a dated snapshot, never canonical. Execution re-discovers the roster at dispatch time.
-2. **Never let provider identity, novelty, or price affect quality rank.** Quality comes only from dated, independent, harness-comparable public evidence. A brand-new model with no independent evidence is *unqualified*, not "probably great". First-party / included-usage pricing advantages may improve a model's **cost** rank, never its **quality** rank.
-
-### §12.1 Contracts
-
-The routing stage works with four prose/YAML contracts. They are working vocabulary for plans and dispatch annotations, not executable schemas.
-
-- **ModelCatalogSnapshot** — discovery timestamp + the explicit model slugs the current `Task` schema accepts. Source: the live schema only. Cached per task; re-discovered next task.
-- **DispatchRequirement** — per ready node: todo ID + executor; task family + difficulty; risk/reversibility class; quality floor (Q1–Q4, §12.3); required tool / modality / context capabilities; estimated input & output token bands; any user-supplied latency or spend constraint.
-- **ModelEvidenceRecord** — one per model slug in `model-evidence.md`: exact live slug + documented aliases; benchmark source, version, evaluation date, harness, evaluator; per-dimension scores with uncertainty; contamination / comparability appraisal; context & tool capability; current price or ordinal cost class; evidence expiry date.
-- **RoutingDecision** — recorded per dispatch: qualified and rejected candidates with reasons; requested model + expected-cost rank; planned escalation candidate; evidence "as of" date; resolution status `requested` / `resolved` / `served-unverified`; validation or fallback reason when applicable.
-
-### §12.2 Task-family classification
-
-Classify the **todo**, not merely the subagent — the same agent can carry todos of different families. Families and their primary capability dimensions:
-
-- **Repository exploration** — retrieval, long-context fidelity, tool use.
-- **Requirements & documentation** — instruction following, factuality, structured writing.
-- **Architecture & research** — deep reasoning, long-context synthesis, non-hallucination.
-- **Implementation** — agentic coding, terminal use, self-repair, test completion.
-- **Debugging** — fault localization, causal reasoning, tool use, repair.
-- **Review / security / QA** — defect detection, adversarial reasoning, non-hallucination.
-- **DevOps** — terminal execution, configuration reasoning, partial-failure awareness.
-- **UX / multimodal** — multimodal support where required, instruction following, structured synthesis.
-
-A mixed todo takes the **highest** floor of its constituent families. When two halves of a todo need incompatible capability profiles, split the todo; never average.
-
-### §12.3 Quality floors (Q1–Q4)
-
-Floors are ordinal and derived from dated public leaderboard **distributions**, never from provider claims:
-
-- **Q1 — routine.** At least the public-leaderboard median on the primary dimension. Default for routine, reversible, locally-validated work.
-- **Q2 — substantive.** Top quartile on the primary dimension; no relevant secondary dimension below median. Default for non-trivial design, implementation, or diagnosis.
-- **Q3 — complex / high-risk.** Statistically within the leading confidence cluster on the primary dimension; top quartile on secondaries. Default for cross-module, security-sensitive, deployment, or hard partial-failure work.
-- **Q4 — frontier-critical.** Strongest credible evidence across ≥ 2 relevant benchmark families. Only for regulated, irreversible, or explicitly frontier-quality work — and always paired with the existing human checkpoint.
-
-A candidate **qualifies** only when *all* of these hold: its exact slug is in the live roster; its evidence is fresh (§12.8) and maps unambiguously to that slug; required tools / modality / context fit; every non-compensable gate clears; any user-supplied latency or cost ceiling is met. **Missing evidence means unqualified — not "assume average".**
-
-### §12.4 Routing algorithm
-
-For each ready graph node:
-
-1. Build the `DispatchRequirement` (family, floor, gates, token bands).
-2. Intersect the live roster with fresh `ModelEvidenceRecord`s.
-3. Apply the qualification gates (§12.3).
-4. Estimate each qualified candidate's **expected token cost**: `initial token-cost band + evidence-derived failure band × cost of one escalation`.
-5. Select the minimum expected-cost candidate.
-6. Break ties by: lower evidence uncertainty → stronger primary-dimension score → lower expected output-token use → stable lexical slug order (determinism).
-7. Dispatch with an explicit `model=<slug>` on the `Task` call.
-8. Record the `RoutingDecision` in the plan / transcript (§12.9).
-
-Once this deterministic policy is approved for a task, individual routing decisions do **not** trigger an `AskQuestion` per dispatch — the ask-don't-assume rule is satisfied by the approved policy. Questions remain for missing constraints that materially change scope or compliance (no qualified candidate, floor relaxation, spend ceiling).
-
-### §12.5 Escalation cascade — validation-driven, never speculative
-
-- Start with the **cheapest** model that clears the floor. Validate the artefact with the todo's normal deterministic gate (tests / lint / type-check for code; mandatory-outline completeness for documents; dated-citation discipline for research; failure/consistency coverage for architecture; deterministically-detectable violations for reviews).
-- On a capability-related validation failure, escalate **once**: pick the next-cheapest qualified candidate that is stronger on the failed dimension. Pass the original inputs, the persisted artefact, and concise failure evidence.
-- Maximum **one** automatic escalation per node; a second failure follows the §7 stall policy (surface to the user).
-- **No speculative best-of-N** and no parallel duplicate dispatches of the same todo on different models, unless the user explicitly asks for comparative attempts.
-- **Checkpoint resumes stay on the same model** — `Task(resume=…)` cannot change models, and a checkpoint is not a failure. The §7 "never start fresh" rule carries exactly one narrow exception: a **recorded post-validation model escalation** (or a user-chosen recovery from a `kind: blocked` checkpoint) is a fresh dispatch with an explicit handoff of the persisted artefact + failure evidence. That exception never applies to an ordinary question checkpoint.
-
-### §12.6 Context & token budgeting
-
-Each dispatch annotation carries: an estimated context band (small / medium / large / near-limit); an input reserve for upstream artefacts; an output reserve sized to the artefact type; the one-escalation cap; and the aggregate fanout token band when multiple nodes are concurrently ready (each subagent has independent context — N parallel nodes ≈ N× the tokens of one).
-
-- A model is **disqualified** when estimated prompt + output reserve exceeds its documented context capability.
-- Pass paths to persisted artefacts instead of inlining full upstream documents (§11 already requires file-backed artefacts).
-- `Task` exposes no hard token-budget parameter, so budgeting is enforced through prompt scope, bounded sections (§11), context-fit disqualification, and dispatch count — never claimed as a runtime hard cap.
-
-### §12.7 Availability & fallback
-
-- **Observably unsupported / unavailable model** → try the next-cheapest already-qualified candidate once, then §7 stall policy.
-- **No qualified candidate at all** → `AskQuestion`: relax the floor, change account/availability constraints, or permit `inherit` / Auto with an explicitly unverified floor. Never lower the floor silently.
-- **Silent platform fallback.** Cursor may substitute a compatible model for an explicit request (admin block, plan limitation, legacy Max Mode) without surfacing the served model. Enforcement is therefore **policy-time**: the floor is enforced for the *requested* model; when the served model cannot be confirmed, the dispatch is recorded `served-unverified` and the parent never claims the served model met the floor. If Cursor surfaces model resolution, compare the served model against the qualification set and treat a non-qualified serve as a validation failure.
-- Agent frontmatter stays `model: inherit` (portable manual invocation; no stale pins); routed orchestration always passes the explicit `model=` per dispatch.
-
-### §12.8 Evidence policy — `model-evidence.md`
-
-The sibling ledger holds the volatile data this section consumes. Its rules:
-
-- **Independent, dated, harness-comparable public evaluations only** for quality (e.g. terminal-agentic benchmarks, live contamination-resistant coding benchmarks, task-relevant component scores of reputable independent evaluators — never a vendor's own headline number, and never a composite that hides the task-relevant dimension). Provider documentation may establish **price, context size, and availability — never quality**.
-- **Contaminated or retracted benchmarks do not qualify a model.** As of the ledger's last review, fixed SWE-bench headline family scores are in this category; the ledger records the appraisal.
-- **Freshness:** every record carries an expiry (≤ 30 days from review). Refresh immediately when the live roster, a slug alias, pricing, a benchmark version, or an evaluator methodology changes. Expired evidence disqualifies the model until refreshed.
-- **Uncertainty is first-class:** scores carry their confidence context; small score differences inside one confidence cluster do not rank candidates — the tie-breakers in §12.4 do.
-- **No permanent roster and no provider preference** may ever be written into the ledger. Records exist only for slugs observed in a live roster snapshot, and dead records are pruned on review.
-
-### §12.9 Observability without a telemetry store
-
-Audit uses existing surfaces only — no event files, databases, or append-only runtime logs:
-
-- The plan's Orchestration workflow carries a **routing card** per dispatched todo (§10 item 9).
-- The `Task` prompt states the requested model and one-line route rationale.
-- The transcript is the session audit trail; the parent's completion summary lists per node: requested model, escalation (if any), validation result, evidence date, and resolution status.
+Canonical procedure: [model-routing.md](model-routing.md). Load it when routing a model, writing a routing card, or refreshing the evidence ledger. Lanes and the fan-out note are §12.10 of that file. Do not inline the procedure here. There is no tool-call cap.
 
 ## References
 
-- The hook contract — `~/.cursor/hooks.json` and `~/.cursor/hooks/relay-subagent-checkpoint.sh`. The hook fires on `subagentStop`, scans for the §1 marker, injects a `followup_message` instructing the parent to call `AskQuestion`. `failClosed: false` so a hook bug never wedges the agent.
+- The hook contract — `~/.cursor/hooks.json`, `~/.cursor/hooks/relay-subagent-checkpoint.sh` (checkpoint relay on `subagentStop`), and `~/.cursor/hooks/cost_guard.py` (soft session-budget and tier warnings). `failClosed: false` so a hook bug never wedges the agent.
 - The User Rules — the parent-side hard rule "Subagent orchestration (always apply)" lives in your **Cursor Settings → Rules → User Rules** (Cursor stores user rules in your account, not on disk). This skill is the runbook the rule points to.
-- The current 12 user-defined subagents — `product-manager`, `principal-engineer`, `staff-engineer`, `software-engineer`, `code-optimizer`, `code-reviewer`, `dev-ops`, `qa-engineer`, `ux-designer`, `ai-researcher`, `ai-engineer`, `claude-code` at [`~/.cursor/agents/`](~/.cursor/agents/). Each one's frontmatter declares its `produces` and `consumes` (and `model: inherit` per §12.7). Subagents that pause for input carry a "Checkpoint output contract" paragraph referencing §1 of this skill.
-- The model-evidence ledger — `model-evidence.md`, sibling of this skill. Volatile dated evidence for §12; carries its own refresh procedure and expiry.
+- The current 12 user-defined subagents — `product-manager`, `principal-engineer`, `staff-engineer`, `software-engineer`, `code-optimizer`, `code-reviewer`, `dev-ops`, `qa-engineer`, `ux-designer`, `ai-researcher`, `ai-engineer`, plus transport `claude-code` — at [`~/.cursor/agents/`](~/.cursor/agents/). Producing agents declare `produces` / `consumes` (and `model: inherit` per §12.7). `claude-code` is transport-only (`produces: []`) and runs other roles under §4.5. Offload brief contract: [claude-offload-brief.md](claude-offload-brief.md). Subagents that pause for input carry a "Checkpoint output contract" paragraph referencing §1 of this skill.
+- The model-routing procedure — `model-routing.md` (§12, cost lanes in §12.10). The artefact lifecycle — `artefact-lifecycle.md` (§11). The evidence ledger — `model-evidence.md`. Volatile dated evidence for §12; carries its own refresh procedure and expiry.
 - Cursor hook documentation — [`~/.cursor/skills-cursor/create-hook/SKILL.md`](~/.cursor/skills-cursor/create-hook/SKILL.md) for the hook event taxonomy and matcher conventions.

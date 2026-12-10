@@ -1,0 +1,35 @@
+---
+description: Cost discipline for every agent session. Keep one work item per session, and use the standard speed tier at medium effort unless a failed check is recorded. There is no tool-call cap.
+globs: "**"
+alwaysApply: true
+---
+
+# Cost discipline
+
+Every step re-sends the whole session, so length and model tier dominate cost. This applies to the parent agent and every subagent.
+
+## Lanes
+
+Name a lane. Do not name a model. Resolve the lane from the live roster and the evidence ledger in `~/.cursor/skills/subagent-orchestration/model-routing.md`.
+
+- **explore** — reading code, root-cause analysis, docs, ticket read-through.
+- **implement** — code changes, debugging, routine review, routine deployment work.
+- **high-risk** — payment correctness, security, or a design sign-off. Do not raise the tier until a check fails and the reason is in the chat.
+
+## One work item per session
+
+A new ticket or feature starts a new session.
+
+## Tier
+
+Standard speed tier and medium effort are the default. A fast speed tier, or extra-high or maximum effort, needs a failed check written in the chat, or a person waiting on a live reply. Do not use a fast tier for a background or subagent run.
+
+## Context
+
+Pass file paths. Do not paste transcripts, tickets, or documents. There is no tool-call cap and no requirement to stop a session or hand off because of how many tool calls it has used.
+
+## Claude offload (token diversification)
+
+For non-trivial orchestration, prefer `backend: claude` for eligible roles per `~/.cursor/skills/subagent-orchestration/SKILL.md` §4.5 when the session Claude probe succeeds. Cursor stays the orchestrator (graph, MCP writes, `AskQuestion`); Claude Code runs the role prompt. Do not paste role prompt bodies into Cursor context. Do not run the same node on Cursor and Claude in parallel. Fall back to native `Task(<role>)` when the probe fails or the node is Cursor-bound.
+
+Dollar limits belong in the Cursor spend limit, not in this rule.

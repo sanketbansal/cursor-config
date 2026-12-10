@@ -1,0 +1,11 @@
+{
+  "premium_slug_patterns": [
+    "(^|[-_])fast($|[-_])",
+    "(^|[-_])xhigh($|[-_])",
+    "(^|[-_])max($|[-_])"
+  ],
+  "premium_effort_values": ["xhigh", "max"],
+  "work_item_pattern": "[A-Z][A-Z0-9]+-\\d+",
+  "retention_days": 14,
+  "report_window_days": 7
+}
